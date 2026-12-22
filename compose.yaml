@@ -1,0 +1,16 @@
+services:
+  db:
+    image: postgres:17.7-alpine
+    environment:
+      POSTGRES_DB: projectmanager
+      POSTGRES_USER: projectmanager
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-projectmanager}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U projectmanager"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+volumes:
+  postgres-data:

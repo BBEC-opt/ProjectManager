@@ -1,0 +1,49 @@
+debug: false
+trace: false
+logging:
+  level:
+    org.springframework.web: INFO
+spring:
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/projectmanager}
+    username: ${DATABASE_USER:projectmanager}
+    password: ${DATABASE_PASSWORD:projectmanager}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate.jdbc.time_zone: UTC
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+server:
+  port: ${PORT:8080}
+  servlet:
+    session:
+      timeout: 8h
+      cookie:
+        http-only: true
+        secure: ${COOKIE_SECURE:true}
+        same-site: lax
+app:
+  registration-enabled: ${REGISTRATION_ENABLED:false}
+  public-url: ${PUBLIC_URL:http://localhost:3000}
+springdoc:
+  swagger-ui:
+    path: /api/docs
+    url: /api/m01-openapi.json
+  api-docs:
+    path: /api/openapi
+---
+spring:
+  config:
+    activate:
+      on-profile: dev
+server:
+  servlet:
+    session:
+      cookie:
+        secure: false
+app:
+  registration-enabled: true
