@@ -1477,6 +1477,10 @@ dialog p.muted {
     background: #dfe8d3;
   }
 }
+.pagination {
+  text-align: center;
+  margin-block: 16px;
+}
 @media (max-width: 560px) {
   .sidebar {
     display: none;

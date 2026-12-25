@@ -200,23 +200,25 @@ public class MembershipService {
       manager = policy.projectMember(pid, actor).role.equals("MANAGER");
     }
     int limit = Pages.limit(size);
-    UUID after = Pages.cursor(cursor);
-    List<MembershipChange> selected = new ArrayList<>();
-    // Filter before pagination; project views never expose another project's handover content.
-    for (var c :
-        db.list(
-            MembershipChange.class,
-            "select c from MembershipChange c where c.workspaceId=:w and c.id>:after order by c.id",
-            "w",
-            wid,
-            "after",
-            after)) {
-      if ((pid == null ? c.projectId == null : plan(c).path("projects").has(pid.toString()))
-          && (manager || c.targetId.equals(actor) || c.requestedBy.equals(actor))) selected.add(c);
-      if (selected.size() > limit) break;
-    }
-    UUID scope = pid;
-    return Pages.page(selected, limit, c -> view(actor, c, scope));
+    String scope =
+        pid == null
+            ? "c.project_id is null"
+            : "jsonb_exists(cast(c.plan as jsonb)->'projects', :project)";
+    var query =
+        db.em()
+            .createNativeQuery(
+                "select c.* from membership_change c where c.workspace_id=:workspace and"
+                    + " c.id>:after and "
+                    + scope
+                    + (manager ? "" : " and (c.target_id=:actor or c.requested_by=:actor)")
+                    + " order by c.id",
+                MembershipChange.class);
+    query.setParameter("workspace", wid).setParameter("after", Pages.cursor(cursor));
+    if (pid != null) query.setParameter("project", pid.toString());
+    if (!manager) query.setParameter("actor", actor);
+    @SuppressWarnings("unchecked")
+    List<MembershipChange> rows = query.setMaxResults(limit + 1).getResultList();
+    return Pages.page(rows, limit, c -> view(actor, c, pid));
   }
 
   public ObjectNode update(UUID actor, UUID wid, UUID pid, UUID cid, JsonNode n) {

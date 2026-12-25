@@ -37,6 +37,7 @@ import type {
   Workspace,
 } from "@/lib/types";
 import { FormDialog, type DialogConfig, type Field } from "./form-dialog";
+import { Pagination, usePaged } from "./pagination";
 
 const roles: Record<string, string> = {
   ADMIN: "空间管理员",
@@ -76,25 +77,17 @@ type Data = {
   key: string;
   workspaces: Workspace[];
   workspace?: Workspace;
-  projects: Project[];
   project?: Project;
   members: Member[];
   candidates: Member[];
   milestones: Milestone[];
-  invitations: Invitation[];
-  changes: Change[];
-  audit: Audit[];
 };
 const empty: Data = {
   key: "",
   workspaces: [],
-  projects: [],
   members: [],
   candidates: [],
   milestones: [],
-  invitations: [],
-  changes: [],
-  audit: [],
 };
 
 function Auth({ done }: { done: (account: Account) => void }) {
@@ -223,9 +216,14 @@ export default function Workbench() {
   const [toast, setToast] = useState("");
   const [inviteLink, setInviteLink] = useState("");
   const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("ACTIVE");
   const [inviteToken, setInviteToken] = useState("");
   const refresh = () => setRevision((r) => r + 1);
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
   useEffect(() => {
     const controller = new AbortController();
     api<Account>("/me", "GET", undefined, controller.signal)
@@ -243,6 +241,7 @@ export default function Workbench() {
     if (pathname === "/invite") setInviteToken(window.location.hash.slice(1));
     setDialog(null);
     setSearch("");
+    setQuery("");
   }, [pathname]);
   useEffect(() => {
     if (!me) return;
@@ -274,40 +273,24 @@ export default function Workbench() {
         );
         if (next.project.workspaceId !== wid)
           throw new Error("项目不属于当前工作空间");
-        [next.members, next.milestones] = await Promise.all([
-          all<Member>(`/projects/${pid}/members`, signal),
-          all<Milestone>(`/projects/${pid}/milestones`, signal),
-        ]);
+        if (tab !== "audit")
+          [next.members, next.milestones] = await Promise.all([
+            all<Member>(`/projects/${pid}/members`, signal),
+            all<Milestone>(`/projects/${pid}/milestones`, signal),
+          ]);
         if (tab === "members") {
-          next.changes = await all<Change>(
-            `/projects/${pid}/membership-changes`,
-            signal,
-          );
           if (next.project.role === "MANAGER")
             next.candidates = await all<Member>(
               `/projects/${pid}/member-candidates`,
               signal,
             );
         }
-        if (tab === "audit")
-          next.audit = await all<Audit>(`/projects/${pid}/audit`, signal);
       } else if (tab === "members") {
-        next.changes = await all<Change>(
-          `/workspaces/${wid}/membership-changes`,
-          signal,
-        );
         if (workspace.role === "ADMIN")
-          [next.members, next.invitations] = await Promise.all([
-            all<Member>(`/workspaces/${wid}/members`, signal),
-            all<Invitation>(`/workspaces/${wid}/invitations`, signal),
-          ]);
-      } else if (tab === "audit") {
-        next.audit = await all<Audit>(`/workspaces/${wid}/audit`, signal);
-      } else {
-        next.projects = await all<Project>(
-          `/workspaces/${wid}/projects`,
-          signal,
-        );
+          next.members = await all<Member>(
+            `/workspaces/${wid}/members`,
+            signal,
+          );
       }
       if (!signal.aborted) setData(next);
     })()
@@ -335,6 +318,27 @@ export default function Workbench() {
     admin = workspace?.role === "ADMIN",
     writable = manager && project?.status === "ACTIVE";
   const base = pid ? `/projects/${pid}` : `/workspaces/${wid}`;
+  const enabled = me && ready && workspace;
+  const projects = usePaged<Project>(
+    enabled && !pid && tab === "projects"
+      ? `${base}/projects?status=${filter}&search=${encodeURIComponent(query)}`
+      : undefined,
+    revision,
+  );
+  const handovers = usePaged<Change>(
+    enabled && tab === "members" ? `${base}/membership-changes` : undefined,
+    revision,
+  );
+  const invitations = usePaged<Invitation>(
+    enabled && !pid && admin && tab === "members"
+      ? `${base}/invitations`
+      : undefined,
+    revision,
+  );
+  const audit = usePaged<Audit>(
+    enabled && tab === "audit" ? `${base}/audit` : undefined,
+    revision,
+  );
   function open(config: DialogConfig) {
     setDialog(config);
   }
@@ -613,15 +617,16 @@ export default function Workbench() {
           <h2>职责交接</h2>
         </div>
         <span className="count">
-          {data.changes.filter((c) => c.status === "PENDING").length} 项待处理
+          已加载 {handovers.items.filter((c) => c.status === "PENDING").length}{" "}
+          项待处理
         </span>
       </div>
-      {!data.changes.length ? (
+      {!handovers.items.length && !handovers.loading && !handovers.error ? (
         <p className="muted compact-empty">
           暂无交接事项。团队的每一份责任，都有归属。
         </p>
       ) : (
-        data.changes.map((c) => (
+        handovers.items.map((c) => (
           <div className="change-row" key={c.id}>
             <div>
               <strong>
@@ -691,6 +696,7 @@ export default function Workbench() {
           </div>
         ))
       )}
+      <Pagination page={handovers} />
     </section>
   );
   const memberTable = () => (
@@ -1337,7 +1343,14 @@ export default function Workbench() {
                   {changes()}
                 </>
               ) : tab === "audit" ? (
-                <AuditList items={data.audit} timezone={project.timezone} />
+                <>
+                  <AuditList
+                    items={audit.items}
+                    timezone={project.timezone}
+                    pending={audit.loading || !!audit.error}
+                  />
+                  <Pagination page={audit} />
+                </>
               ) : (
                 <Empty title="页面不存在" text="请选择上方的项目页面。" />
               )}
@@ -1448,10 +1461,12 @@ export default function Workbench() {
                   <div className="section-heading">
                     <h2>邀请记录</h2>
                   </div>
-                  {!data.invitations.length ? (
+                  {!invitations.items.length &&
+                  !invitations.loading &&
+                  !invitations.error ? (
                     <p className="muted compact-empty">暂无邀请记录</p>
                   ) : (
-                    data.invitations.map((i) => (
+                    invitations.items.map((i) => (
                       <div className="invitation-row" key={i.id}>
                         <strong>{i.email}</strong>
                         <span className="muted">{date(i.expiresAt)} 到期</span>
@@ -1476,6 +1491,7 @@ export default function Workbench() {
                       </div>
                     ))
                   )}
+                  <Pagination page={invitations} />
                 </section>
               )}
               {changes()}
@@ -1489,7 +1505,12 @@ export default function Workbench() {
                   <p className="muted">关键决策与成员变化，都有迹可循。</p>
                 </div>
               </div>
-              <AuditList items={data.audit} timezone="Asia/Shanghai" />
+              <AuditList
+                items={audit.items}
+                timezone="Asia/Shanghai"
+                pending={audit.loading || !!audit.error}
+              />
+              <Pagination page={audit} />
             </>
           ) : (
             <>
@@ -1554,12 +1575,11 @@ export default function Workbench() {
                 </div>
                 <div className="banner-stat">
                   <strong>
-                    {data.projects
-                      .filter((p) => p.status === "ACTIVE")
-                      .length.toString()
-                      .padStart(2, "0")}
+                    {projects.items.length.toString().padStart(2, "0")}
                   </strong>
-                  <span>进行中的项目</span>
+                  <span>
+                    已加载的{filter === "ACTIVE" ? "进行中" : "归档"}项目
+                  </span>
                 </div>
               </section>
               <div className="project-toolbar">
@@ -1568,25 +1588,13 @@ export default function Workbench() {
                     className={filter === "ACTIVE" ? "selected" : ""}
                     onClick={() => setFilter("ACTIVE")}
                   >
-                    进行中{" "}
-                    <span>
-                      {
-                        data.projects.filter((p) => p.status === "ACTIVE")
-                          .length
-                      }
-                    </span>
+                    进行中
                   </button>
                   <button
                     className={filter === "ARCHIVED" ? "selected" : ""}
                     onClick={() => setFilter("ARCHIVED")}
                   >
-                    已归档{" "}
-                    <span>
-                      {
-                        data.projects.filter((p) => p.status === "ARCHIVED")
-                          .length
-                      }
-                    </span>
+                    已归档
                   </button>
                 </div>
                 <label className="search">
@@ -1594,16 +1602,15 @@ export default function Workbench() {
                   <input
                     aria-label="搜索项目"
                     placeholder="搜索项目名称…"
+                    maxLength={150}
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                   />
                 </label>
               </div>
-              {!data.projects.filter(
-                (p) =>
-                  p.status === filter &&
-                  p.name.toLowerCase().includes(search.toLowerCase()),
-              ).length ? (
+              {!projects.items.length &&
+              !projects.loading &&
+              !projects.error ? (
                 <Empty
                   title={
                     search
@@ -1618,41 +1625,36 @@ export default function Workbench() {
                 />
               ) : (
                 <div className="project-grid">
-                  {data.projects
-                    .filter(
-                      (p) =>
-                        p.status === filter &&
-                        p.name.toLowerCase().includes(search.toLowerCase()),
-                    )
-                    .map((p, i) => (
-                      <Link
-                        className="project-card"
-                        href={`/w/${wid}/p/${p.id}`}
-                        key={p.id}
-                      >
-                        <div className="project-card-top">
-                          <span className={`project-icon tone-${i % 3}`}>
-                            <FolderKanban size={23} />
-                          </span>
-                          <span
-                            className={`badge ${p.status === "ACTIVE" ? "green" : ""}`}
-                          >
-                            {statuses[p.status]}
-                          </span>
-                        </div>
-                        <h2>{p.name}</h2>
-                        <p>{p.goal}</p>
-                        <div className="project-card-footer">
-                          <span>{roles[p.role]}</span>
-                          <span>
-                            {p.endDate ? `${date(p.endDate)} 截止` : "周期待定"}
-                          </span>
-                          <ArrowRight size={17} />
-                        </div>
-                      </Link>
-                    ))}
+                  {projects.items.map((p, i) => (
+                    <Link
+                      className="project-card"
+                      href={`/w/${wid}/p/${p.id}`}
+                      key={p.id}
+                    >
+                      <div className="project-card-top">
+                        <span className={`project-icon tone-${i % 3}`}>
+                          <FolderKanban size={23} />
+                        </span>
+                        <span
+                          className={`badge ${p.status === "ACTIVE" ? "green" : ""}`}
+                        >
+                          {statuses[p.status]}
+                        </span>
+                      </div>
+                      <h2>{p.name}</h2>
+                      <p>{p.goal}</p>
+                      <div className="project-card-footer">
+                        <span>{roles[p.role]}</span>
+                        <span>
+                          {p.endDate ? `${date(p.endDate)} 截止` : "周期待定"}
+                        </span>
+                        <ArrowRight size={17} />
+                      </div>
+                    </Link>
+                  ))}
                 </div>
               )}
+              <Pagination page={projects} />
               <p className="privacy-note">
                 <ShieldCheck size={14} />
                 仅展示你已加入的项目。每个项目都有独立的成员与权限。
@@ -1694,7 +1696,15 @@ function Empty({ title, text }: { title: string; text: string }) {
     </div>
   );
 }
-function AuditList({ items, timezone }: { items: Audit[]; timezone: string }) {
+function AuditList({
+  items,
+  timezone,
+  pending,
+}: {
+  items: Audit[];
+  timezone: string;
+  pending: boolean;
+}) {
   const labels: Record<string, string> = {
     WorkspaceCreated: "创建空间",
     WorkspaceUpdated: "修改空间",
@@ -1716,34 +1726,32 @@ function AuditList({ items, timezone }: { items: Audit[]; timezone: string }) {
   };
   return (
     <section className="panel audit-panel">
-      {!items.length ? (
+      {!items.length && !pending ? (
         <Empty title="暂无变更记录" text="项目的关键变化将在这里留下记录。" />
       ) : (
-        [...items]
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-          .map((a) => (
-            <article className="audit-row" key={a.id}>
-              <span className="audit-icon">
-                <History size={17} />
-              </span>
-              <div>
-                <h3>{labels[a.action] ?? a.action}</h3>
-                <p>{a.reason ?? "—"}</p>
-                <small className="muted">
-                  操作者 {a.actorId.slice(0, 8)} ·{" "}
-                  {new Intl.DateTimeFormat("zh-CN", {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                    timeZone: timezone,
-                  }).format(new Date(a.createdAt))}
-                </small>
-                <details>
-                  <summary>查看变更内容</summary>
-                  <pre>{JSON.stringify(JSON.parse(a.payload), null, 2)}</pre>
-                </details>
-              </div>
-            </article>
-          ))
+        items.map((a) => (
+          <article className="audit-row" key={a.id}>
+            <span className="audit-icon">
+              <History size={17} />
+            </span>
+            <div>
+              <h3>{labels[a.action] ?? a.action}</h3>
+              <p>{a.reason ?? "—"}</p>
+              <small className="muted">
+                操作者 {a.actorId.slice(0, 8)} ·{" "}
+                {new Intl.DateTimeFormat("zh-CN", {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                  timeZone: timezone,
+                }).format(new Date(a.createdAt))}
+              </small>
+              <details>
+                <summary>查看变更内容</summary>
+                <pre>{JSON.stringify(JSON.parse(a.payload), null, 2)}</pre>
+              </details>
+            </div>
+          </article>
+        ))
       )}
     </section>
   );

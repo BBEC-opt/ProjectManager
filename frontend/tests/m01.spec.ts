@@ -31,6 +31,82 @@ async function save(page: Page, label = "保存") {
   await expect(page.getByRole("dialog")).toBeHidden();
 }
 
+test("项目按需翻页、全量搜索、失败重试与筛选重置", async ({ page }) => {
+  const credentials = {
+    email: `pagination-${Date.now()}@example.test`,
+    password: "correct-password-123",
+  };
+  await call(page.request, "/auth/register", "POST", credentials);
+  await call(page.request, "/auth/login", "POST", credentials);
+  const workspace = await call(page.request, "/workspaces", "POST", {
+    name: "分页测试",
+  });
+  const path = `/workspaces/${workspace.id}/projects`;
+  const names = Array.from(
+    { length: 21 },
+    (_, i) => `分页项目 ${String(i).padStart(2, "0")}`,
+  );
+  for (const name of names)
+    await call(page.request, path, "POST", {
+      name,
+      goal: "分页验证",
+      timezone: "UTC",
+    });
+  const archived = await call(page.request, path, "POST", {
+    name: "已归档项目",
+    goal: "筛选验证",
+    timezone: "UTC",
+  });
+  await call(page.request, `/projects/${archived.id}/archive`, "POST", {
+    version: 0,
+    reason: "完成",
+  });
+  const requests: URL[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (request.method() === "GET" && url.pathname === `/api/v1${path}`)
+      requests.push(url);
+  });
+  await page.goto(`/w/${workspace.id}/projects`);
+  const cards = page.locator(".project-card");
+  const more = page.getByRole("button", { name: "加载更多", exact: true });
+  await expect(cards).toHaveCount(20);
+  await expect(more).toBeVisible();
+  expect(requests).toHaveLength(1);
+  expect(requests[0].searchParams.get("limit")).toBe("20");
+  const visible = await cards.locator("h2").allTextContents();
+  const missing = names.find((name) => !visible.includes(name))!;
+  await page.getByLabel("搜索项目").fill(missing);
+  await expect(cards).toHaveCount(1);
+  await expect(cards.locator("h2")).toHaveText(missing);
+  await expect(more).toBeHidden();
+  await page.getByLabel("搜索项目").fill("");
+  await expect(cards).toHaveCount(20);
+  let failNext = true;
+  await page.route(`**/api/v1${path}?**`, async (route) => {
+    if (new URL(route.request().url()).searchParams.has("cursor") && failNext) {
+      failNext = false;
+      await route.fulfill({ status: 503, json: { message: "测试暂时失败" } });
+    } else await route.continue();
+  });
+  await more.click();
+  await expect(page.locator(".pagination").getByRole("alert")).toHaveText(
+    "测试暂时失败",
+  );
+  await expect(cards).toHaveCount(20);
+  await page.getByRole("button", { name: "重试", exact: true }).click();
+  await expect(cards).toHaveCount(21);
+  expect(new Set(await cards.locator("h2").allTextContents()).size).toBe(21);
+  await expect(more).toBeHidden();
+  await page.getByRole("button", { name: "已归档", exact: true }).click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards.locator("h2")).toHaveText("已归档项目");
+  await page.getByRole("button", { name: "进行中", exact: true }).click();
+  await expect(cards).toHaveCount(20);
+  await expect(more).toBeVisible();
+  expect(requests.at(-1)!.searchParams.has("cursor")).toBe(false);
+});
+
 test("建空间、邀请、项目里程碑、负责人交接、归档恢复与响应式页面", async ({
   page,
   browser,
@@ -132,7 +208,9 @@ test("建空间、邀请、项目里程碑、负责人交接、归档恢复与�
     .getByRole("dialog")
     .getByRole("button", { name: "保存", exact: true })
     .click();
-  await expect(page.getByRole("dialog").getByRole("alert")).toContainText("草稿已保留");
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+    "草稿已保留",
+  );
   await page.getByRole("button", { name: "查看最新内容" }).click();
   await expect(page.locator(".latest pre")).toContainText("另一位经理");
   await page

@@ -56,7 +56,7 @@ function endpoint(method, path, summary, input, output, options = {}) {
   if (method !== 'get') parameters.push({name: 'X-CSRF-TOKEN', in: 'header', required: true, schema: str(), description: '从 GET /auth/csrf 获取；登录后重新获取。'});
   if (method === 'post' && !path.startsWith('/auth/')) parameters.push({name: 'Idempotency-Key', in: 'header', required: true, schema: {...str(128), minLength: 1}, description: '同一操作重试复用此键；保留 24 小时，每次重试重新鉴权。'});
   if (output.endsWith('Page')) parameters.push({name: 'limit', in: 'query', schema: {type: 'integer', minimum: 1, maximum: 100, default: 20}}, {name: 'cursor', in: 'query', schema: str()});
-  if (path === '/workspaces/{wid}/projects' && method === 'get') parameters.push({name: 'status', in: 'query', schema: choice('ACTIVE', 'ARCHIVED')});
+  if (path === '/workspaces/{wid}/projects' && method === 'get') parameters.push({name: 'status', in: 'query', schema: choice('ACTIVE', 'ARCHIVED')}, {name: 'search', in: 'query', schema: str(150)});
   if (path.endsWith('/member-candidates')) parameters.push({name: 'search', in: 'query', schema: str(254)});
   const status = options.created ? '201' : '200';
   const responses = {[status]: {description: '成功', content: {'application/json': {schema: ref(output)}}}};

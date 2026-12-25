@@ -56,12 +56,15 @@ public class ProjectService {
   }
 
   public Pages.Page<Views.ProjectView> list(
-      UUID actor, UUID wid, String status, String cursor, Integer size) {
+      UUID actor, UUID wid, String status, String search, String cursor, Integer size) {
     policy.workspace(actor, wid, false, false);
     int limit = Pages.limit(size);
     if (status != null && !Set.of("ACTIVE", "ARCHIVED").contains(status))
       throw ApiException.invalid("status", "未知项目状态");
     String filter = status == null ? "" : " and p.status=:s";
+    String term = search == null ? "" : search.trim().toLowerCase(Locale.ROOT);
+    if (term.length() > 150) throw ApiException.invalid("search", "搜索内容过长");
+    if (!term.isEmpty()) filter += " and lower(p.name) like :search escape '!'";
     var q =
         db.query(
             Project.class,
@@ -76,6 +79,9 @@ public class ProjectService {
             "c",
             Pages.cursor(cursor));
     if (status != null) q.setParameter("s", status);
+    if (!term.isEmpty())
+      q.setParameter(
+          "search", "%" + term.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%");
     return Pages.page(q.setMaxResults(limit + 1).getResultList(), limit, p -> view(p, actor));
   }
 

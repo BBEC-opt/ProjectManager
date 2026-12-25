@@ -29,9 +29,10 @@ public class ProjectController {
       Principal p,
       @PathVariable UUID wid,
       @RequestParam(required = false) String status,
+      @RequestParam(required = false) String search,
       @RequestParam(required = false) String cursor,
       @RequestParam(required = false) Integer limit) {
-    return service.list(actor(p), wid, status, cursor, limit);
+    return service.list(actor(p), wid, status, search, cursor, limit);
   }
 
   @PostMapping("/workspaces/{wid}/projects")

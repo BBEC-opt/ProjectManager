@@ -34,18 +34,32 @@ public class AuditController {
     String where =
         pid == null ? "a.workspaceId=:scope and a.projectId is null" : "a.projectId=:scope";
     int count = Pages.limit(limit);
-    var rows =
+    UUID scope = pid == null ? wid : pid;
+    AuditLog after = null;
+    if (cursor != null && !cursor.isBlank())
+      after =
+          db.one(
+                  AuditLog.class,
+                  "select a from AuditLog a where " + where + " and a.id=:c",
+                  "scope",
+                  scope,
+                  "c",
+                  Pages.cursor(cursor))
+              .orElseThrow(() -> ApiException.invalid("cursor", "无效的分页游标"));
+    var query =
         db.query(
-                AuditLog.class,
-                "select a from AuditLog a where " + where + " and a.id>:c order by a.id",
-                "scope",
-                pid == null ? wid : pid,
-                "c",
-                Pages.cursor(cursor))
-            .setMaxResults(count + 1)
-            .getResultList();
+            AuditLog.class,
+            "select a from AuditLog a where "
+                + where
+                + (after == null
+                    ? ""
+                    : " and (a.createdAt<:time or (a.createdAt=:time and a.id<:id))")
+                + " order by a.createdAt desc, a.id desc",
+            "scope",
+            scope);
+    if (after != null) query.setParameter("time", after.createdAt).setParameter("id", after.id);
     return Pages.page(
-        rows,
+        query.setMaxResults(count + 1).getResultList(),
         count,
         a -> new AuditView(a.id, a.actorId, a.action, a.reason, a.payload, a.createdAt));
   }

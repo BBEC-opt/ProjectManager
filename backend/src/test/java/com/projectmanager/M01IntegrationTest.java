@@ -732,6 +732,163 @@ class M01IntegrationTest {
     assertThat(published).isNotNull();
   }
 
+  List<String> pageIds(User user, String path) throws Exception {
+    List<String> ids = new ArrayList<>();
+    Set<String> cursors = new HashSet<>();
+    String cursor = "";
+    do {
+      JsonNode page =
+          ok(
+              user,
+              "GET",
+              path
+                  + (path.contains("?") ? "&" : "?")
+                  + "limit=3"
+                  + (cursor.isEmpty() ? "" : "&cursor=" + cursor),
+              "{}");
+      assertThat(page.path("items").size()).isLessThanOrEqualTo(3);
+      page.path("items").forEach(item -> ids.add(item.path("id").asText()));
+      if (page.path("nextCursor").isNull()) break;
+      assertThat(page.path("items")).hasSize(3);
+      cursor = page.path("nextCursor").asText();
+      assertThat(cursors.add(cursor)).isTrue();
+    } while (true);
+    assertThat(ids).doesNotHaveDuplicates();
+    return ids;
+  }
+
+  @Test
+  void handoverPaginationFiltersBeforeLimitingAndBoundsEntityLoads() throws Exception {
+    User admin = user(), member = user(), other = user();
+    String w = workspace(admin), elsewhere = workspace(admin);
+    join(admin, w, member);
+    join(admin, w, other);
+    String pid = project(admin, w).path("id").asText();
+    String privatePid = project(admin, w).path("id").asText();
+    add(admin, pid, member, "CONTRIBUTOR");
+    List<String> projectAll = new ArrayList<>(), projectOwn = new ArrayList<>();
+    List<String> workspaceAll = new ArrayList<>(), workspaceOwn = new ArrayList<>();
+    tx.executeWithoutResult(
+        s -> {
+          for (int i = 1; i <= 48; i++) {
+            MembershipChange c = new MembershipChange();
+            c.id = new UUID(0, i);
+            c.workspaceId = UUID.fromString(i == 48 ? elsewhere : w);
+            c.projectId = i % 2 == 0 || i == 48 ? null : UUID.fromString(pid);
+            c.targetId = UUID.fromString(i % 7 == 0 ? member.id : other.id);
+            c.requestedBy = UUID.fromString(i % 5 == 0 ? member.id : admin.id);
+            c.changeType = "REMOVE";
+            c.status = "PENDING";
+            String scope = i % 3 == 0 ? privatePid : pid;
+            c.plan = "{\"projects\":{\"" + scope + "\":{\"projectId\":\"" + scope + "\"}}}";
+            db.add(c);
+            if (i == 48) continue;
+            boolean own = i % 5 == 0 || i % 7 == 0;
+            if (scope.equals(pid)) {
+              projectAll.add(c.id.toString());
+              if (own) projectOwn.add(c.id.toString());
+            }
+            if (c.projectId == null) {
+              workspaceAll.add(c.id.toString());
+              if (own) workspaceOwn.add(c.id.toString());
+            }
+          }
+        });
+    var statistics =
+        db.em()
+            .getEntityManagerFactory()
+            .unwrap(org.hibernate.SessionFactory.class)
+            .getStatistics();
+    statistics.setStatisticsEnabled(true);
+    try {
+      long before = statistics.getEntityStatistics(MembershipChange.class.getName()).getLoadCount();
+      ok(member, "GET", "/projects/" + pid + "/membership-changes?limit=3", "{}");
+      assertThat(
+              statistics.getEntityStatistics(MembershipChange.class.getName()).getLoadCount()
+                  - before)
+          .isEqualTo(4);
+    } finally {
+      statistics.setStatisticsEnabled(false);
+    }
+    assertThat(pageIds(member, "/projects/" + pid + "/membership-changes")).isEqualTo(projectOwn);
+    assertThat(pageIds(admin, "/projects/" + pid + "/membership-changes")).isEqualTo(projectAll);
+    assertThat(pageIds(member, "/workspaces/" + w + "/membership-changes")).isEqualTo(workspaceOwn);
+    assertThat(pageIds(admin, "/workspaces/" + w + "/membership-changes")).isEqualTo(workspaceAll);
+    assertThat(call(member, "GET", "/projects/" + privatePid + "/membership-changes", "{}").status)
+        .isEqualTo(404);
+  }
+
+  @Test
+  void projectSearchPaginatesWithinStatusAndAccessScope() throws Exception {
+    User a = user(), b = user();
+    String w = workspace(a), path = "/workspaces/" + w + "/projects";
+    join(a, w, b);
+    List<String> active = new ArrayList<>();
+    String archived = null;
+    for (int i = 0; i < 5; i++) {
+      String id =
+          ok(
+                  a,
+                  "POST",
+                  path,
+                  "{\"name\":\"Plan 100%_! " + i + "\",\"goal\":\"分页\",\"timezone\":\"UTC\"}")
+              .path("id")
+              .asText();
+      if (i == 0) {
+        archived = id;
+        ok(a, "POST", "/projects/" + id + "/archive", "{\"version\":0,\"reason\":\"归档\"}");
+      } else active.add(id);
+    }
+    ok(a, "POST", path, "{\"name\":\"Plan 100xx!\",\"goal\":\"不匹配\",\"timezone\":\"UTC\"}");
+    ok(b, "POST", path, "{\"name\":\"Plan 100%_! private\",\"goal\":\"私有\",\"timezone\":\"UTC\"}");
+    String search = "&search=PLAN 100%_!";
+    assertThat(pageIds(a, path + "?status=ACTIVE" + search))
+        .containsExactlyInAnyOrderElementsOf(active);
+    assertThat(pageIds(a, path + "?status=ARCHIVED" + search)).containsExactly(archived);
+    assertThat(pageIds(a, path + "?search=missing")).isEmpty();
+    assertThat(call(a, "GET", path + "?search=" + "x".repeat(151), "{}").status).isEqualTo(422);
+  }
+
+  @Test
+  void auditPaginationKeepsNewestFirstAcrossEqualTimestamps() throws Exception {
+    User a = user();
+    String w = workspace(a), pid = project(a, w).path("id").asText();
+    tx.executeWithoutResult(
+        s -> {
+          for (int i = 1; i <= 12; i++) {
+            AuditLog entry = new AuditLog();
+            entry.id = new UUID(0, i);
+            entry.actorId = UUID.fromString(a.id);
+            entry.workspaceId = UUID.fromString(w);
+            entry.projectId = i % 2 == 0 ? UUID.fromString(pid) : null;
+            entry.createdAt = java.time.Instant.parse("2100-01-01T00:00:00Z").minusSeconds(i / 5);
+            entry.action = "PaginationTest";
+            entry.payload = "{}";
+            db.add(entry);
+          }
+        });
+    assertThat(pageIds(a, "/projects/" + pid + "/audit"))
+        .startsWith(
+            new UUID(0, 4).toString(),
+            new UUID(0, 2).toString(),
+            new UUID(0, 8).toString(),
+            new UUID(0, 6).toString(),
+            new UUID(0, 12).toString(),
+            new UUID(0, 10).toString());
+    assertThat(pageIds(a, "/workspaces/" + w + "/audit"))
+        .startsWith(
+            new UUID(0, 3).toString(),
+            new UUID(0, 1).toString(),
+            new UUID(0, 9).toString(),
+            new UUID(0, 7).toString(),
+            new UUID(0, 5).toString(),
+            new UUID(0, 11).toString());
+    String cursor =
+        ok(a, "GET", "/projects/" + pid + "/audit?limit=1", "{}").path("nextCursor").asText();
+    assertThat(call(a, "GET", "/workspaces/" + w + "/audit?cursor=" + cursor, "{}").status)
+        .isEqualTo(422);
+  }
+
   @Test
   void idempotentProjectCreationCannotRevealProjectAfterRemoval() throws Exception {
     User a = user(), b = user();
