@@ -8,5 +8,7 @@
 *.log
 .env
 .local/
-docs/
+# Keep existing local references ignored; track the M02 architecture deliverable.
+docs/*
+!docs/M02任务与团队协作初步架构设计.md
 *.tsbuildinfo

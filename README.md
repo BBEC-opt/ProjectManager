@@ -2,6 +2,10 @@
 
 M01「组织与项目管理」的可运行实现：Next.js 中文工作台、Spring Boot 模块化后端、PostgreSQL 数据库。
 
+## 设计文档
+
+[M02 任务与团队协作初步架构设计](docs/M02任务与团队协作初步架构设计.md)覆盖模块边界、任务状态机、依赖与验收、数据模型、接口草案、成员交接、通知同步及分阶段验收。当前为设计评审稿，M02 业务功能尚未实现。
+
 ## 启动
 
 需要 Java 17、Maven 3.9+、Node.js 22。依赖版本在 `backend/pom.xml` 和 `frontend/package-lock.json` 中锁定。
